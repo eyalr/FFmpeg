@@ -847,26 +847,25 @@ static const FFTXCodelet TX_NAME(ff_tx_fft_inplace_def) = {
     .prio       = FF_TX_PRIO_BASE - 512,
 };
 
-static av_cold int TX_NAME(ff_tx_fft_init_naive_small)(AVTXContext *s,
-                                                       const FFTXCodelet *cd,
-                                                       uint64_t flags,
-                                                       FFTXCodeletOptions *opts,
-                                                       int len, int inv,
-                                                       const void *scale)
+static av_cold int TX_NAME(ff_tx_fft_init_naive_tab)(AVTXContext *s,
+                                                     const FFTXCodelet *cd,
+                                                     uint64_t flags,
+                                                     FFTXCodeletOptions *opts,
+                                                     int len, int inv,
+                                                     const void *scale)
 {
     const double phase = s->inv ? 2.0*M_PI/len : -2.0*M_PI/len;
 
-    if (!(s->exp = av_malloc(len*len*sizeof(*s->exp))))
-        return AVERROR(ENOMEM);
+    /* Fall back to the allocation-free codelet if the table will not fit. */
+    if (!(s->exp = av_malloc_array(len, sizeof(*s->exp))))
+        return AVERROR(ENOSYS);
 
     for (int i = 0; i < len; i++) {
-        for (int j = 0; j < len; j++) {
-            const double factor = phase*i*j;
-            s->exp[i*j] = (TXComplex){
-                RESCALE(cos(factor)),
-                RESCALE(sin(factor)),
-            };
-        }
+        const double factor = phase*i;
+        s->exp[i] = (TXComplex) {
+            RESCALE(cos(factor)),
+            RESCALE(sin(factor)),
+        };
     }
 
     return 0;
@@ -899,7 +898,7 @@ static void TX_NAME(ff_tx_fft_naive)(AVTXContext *s, void *_dst, void *_src,
     }
 }
 
-static void TX_NAME(ff_tx_fft_naive_small)(AVTXContext *s, void *_dst, void *_src,
+static void TX_NAME(ff_tx_fft_naive_tab)(AVTXContext *s, void *_dst, void *_src,
                                            ptrdiff_t stride)
 {
     TXComplex *src = _src;
@@ -910,27 +909,32 @@ static void TX_NAME(ff_tx_fft_naive_small)(AVTXContext *s, void *_dst, void *_sr
 
     for (int i = 0; i < n; i++) {
         TXComplex tmp = { 0 };
+        unsigned idx = 0;
         for (int j = 0; j < n; j++) {
             TXComplex res;
-            const TXComplex mult = s->exp[i*j];
+            const TXComplex mult = s->exp[idx];
             CMUL3(res, src[j], mult);
             tmp.re += res.re;
             tmp.im += res.im;
+            /* Walk (i*j) mod n without a division or an overflowing product. */
+            idx += i;
+            if (idx >= (unsigned)n)
+                idx -= n;
         }
         dst[i*stride] = tmp;
     }
 }
 
-static const FFTXCodelet TX_NAME(ff_tx_fft_naive_small_def) = {
-    .name       = TX_NAME_STR("fft_naive_small"),
-    .function   = TX_NAME(ff_tx_fft_naive_small),
+static const FFTXCodelet TX_NAME(ff_tx_fft_naive_tab_def) = {
+    .name       = TX_NAME_STR("fft_naive_tab"),
+    .function   = TX_NAME(ff_tx_fft_naive_tab),
     .type       = TX_TYPE(FFT),
     .flags      = AV_TX_UNALIGNED | FF_TX_OUT_OF_PLACE,
     .factors[0] = TX_FACTOR_ANY,
     .nb_factors = 1,
     .min_len    = 2,
-    .max_len    = 1024,
-    .init       = TX_NAME(ff_tx_fft_init_naive_small),
+    .max_len    = 65536,
+    .init       = TX_NAME(ff_tx_fft_init_naive_tab),
     .cpu_flags  = FF_TX_CPU_FLAGS_ALL,
     .prio       = FF_TX_PRIO_MIN/2,
 };
@@ -2177,7 +2181,7 @@ const FFTXCodelet * const TX_NAME(ff_tx_codelet_list)[] = {
     &TX_NAME(ff_tx_fft_pfa_def),
     &TX_NAME(ff_tx_fft_pfa_ns_def),
     &TX_NAME(ff_tx_fft_naive_def),
-    &TX_NAME(ff_tx_fft_naive_small_def),
+    &TX_NAME(ff_tx_fft_naive_tab_def),
     &TX_NAME(ff_tx_mdct_fwd_def),
     &TX_NAME(ff_tx_mdct_inv_def),
     &TX_NAME(ff_tx_mdct_pfa_3xM_fwd_def),
