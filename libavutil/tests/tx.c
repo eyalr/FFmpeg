@@ -67,10 +67,37 @@ static void NAME(int len, int inv, uint64_t flags)                             \
 CHECK_FFT(check_float, AV_TX_FLOAT_FFT, AVComplexFloat, 3e-6)
 CHECK_FFT(check_double, AV_TX_DOUBLE_FFT, AVComplexDouble, 1e-11)
 
+/* Use exactly representable inputs with a small DC residual relative to
+ * the cancellation terms. Exercise both the direct leaf and PFA. */
+#define CHECK_DC(NAME, TYPE, SAMPLE, COMPLEX, POWER)                           \
+static void NAME(int len, int inv)                                             \
+{                                                                             \
+    AVTXContext *ctx = NULL;                                                   \
+    av_tx_fn fn;                                                               \
+    COMPLEX *samples = av_malloc_array(len, sizeof(*samples));                 \
+    const SAMPLE magnitude = ldexp(1.0, POWER);                                \
+                                                                              \
+    av_assert0(samples);                                                       \
+    for (int i = 0; i < len; i++) {                                            \
+        const SAMPLE v = i < (len & ~1) ? (i & 1 ? -magnitude : magnitude) : 0; \
+        samples[i] = (COMPLEX) { v, -v };                                      \
+    }                                                                         \
+    samples[len - 1].re += 1;                                                  \
+    samples[len - 1].im -= 2;                                                  \
+    av_assert0(av_tx_init(&ctx, &fn, TYPE, inv, len, NULL, AV_TX_INPLACE) == 0);  \
+    fn(ctx, samples, samples, sizeof(*samples));                               \
+    av_assert0(samples[0].re == 1 && samples[0].im == -2);                      \
+    av_tx_uninit(&ctx);                                                        \
+    av_free(samples);                                                         \
+}
+
+CHECK_DC(check_dc_float, AV_TX_FLOAT_FFT, float, AVComplexFloat, 14)
+CHECK_DC(check_dc_double, AV_TX_DOUBLE_FFT, double, AVComplexDouble, 43)
+
 int main(void)
 {
     const int lengths[] = {
-        257, 361, 513, 514, 683, 1021, 1025, 1279, 1366, 2042, 4097,
+        257, 361, 513, 514, 641, 683, 769, 1021, 1025, 1279, 1282, 1366, 1538, 2042, 4097,
     };
     const uint64_t flags[] = { 0, AV_TX_UNALIGNED, AV_TX_INPLACE,
                                AV_TX_UNALIGNED | AV_TX_INPLACE };
@@ -81,6 +108,13 @@ int main(void)
                 check_float(lengths[i], inv, flags[j]);
                 check_double(lengths[i], inv, flags[j]);
             }
+
+    for (int inv = 0; inv < 2; inv++) {
+        check_dc_float(257, inv);
+        check_dc_float(514, inv);
+        check_dc_double(257, inv);
+        check_dc_double(514, inv);
+    }
 
     return 0;
 }

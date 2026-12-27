@@ -916,6 +916,150 @@ static const FFTXCodelet TX_NAME(ff_tx_fft_inplace_def) = {
 };
 
 #if !defined(TX_INT32)
+/* Conjugate the product to implement the inverse convolution with the
+ * same forward FFT. The final output is conjugated by the caller. */
+static inline void TX_NAME(fft_convolution_product)(TXComplex *product,
+                                                    const TXComplex *spectrum,
+                                                    const TXComplex *kernel,
+                                                    const int *map, int len)
+{
+    for (int i = 0; i < len; i++) {
+        const TXComplex v = { spectrum[map[i]].re, -spectrum[map[i]].im };
+        CMUL3(product[i], v, kernel[i]);
+    }
+}
+
+/* Reading samples in powers of a primitive root modulo the prime length
+ * and writing in inverse powers turns the non-DC outputs into a cyclic
+ * convolution. The DC output is the sum of the samples. */
+static av_cold int TX_NAME(ff_tx_fft_rader_init)(AVTXContext *s,
+                                                const FFTXCodelet *cd,
+                                                uint64_t flags,
+                                                FFTXCodeletOptions *opts,
+                                                int len, int inv,
+                                                const void *scale)
+{
+    FFTXCodeletOptions fft_opts = { .map_dir = FF_TX_MAP_GATHER };
+    const int fft_len = len - 1;
+    const int wide = len != 257;
+    /* Inverses of primitive roots 3, 3 and 11 for 257, 641 and 769. */
+    const int generator = len == 257 ? 86 : len == 641 ? 214 : 70;
+    const size_t index_size = wide ? sizeof(uint16_t) : sizeof(uint8_t);
+    uint16_t perm[768];
+    const double phase = (inv ? 2.0 : -2.0)*M_PI/len;
+    const TXSample norm = 1.0/fft_len;
+    TXComplex *buf;
+    uint8_t *maps;
+    const int *map;
+    int ret;
+
+    ret = ff_tx_init_subtx(s, TX_TYPE(FFT),
+                          FF_TX_ALIGNED | AV_TX_INPLACE | FF_TX_PRESHUFFLE,
+                          &fft_opts, fft_len, 0, NULL);
+    if (ret < 0)
+        return AVERROR(ENOSYS);
+
+    s->exp = av_malloc_array(fft_len, sizeof(*s->exp));
+    s->tmp = av_malloc(2*fft_len*(sizeof(*s->tmp) + index_size));
+    if (!s->exp || !s->tmp)
+        return AVERROR(ENOSYS);
+
+    buf = s->tmp;
+    maps = (uint8_t *)(buf + 2*fft_len);
+    map = s->sub[0].map;
+
+    for (int i = 0, j = 1; i < fft_len; i++, j = j*generator % len)
+        perm[i] = j - 1;
+
+    for (int i = 0; i < fft_len; i++) {
+        const int j = map[i];
+        const double angle = phase*(perm[j] + 1);
+        const int input = perm[j ? fft_len - j : 0];
+        if (wide) {
+            ((uint16_t *)maps)[i] = input;
+            ((uint16_t *)maps)[fft_len + i] = perm[i];
+        } else {
+            maps[i] = input;
+            maps[fft_len + i] = perm[i];
+        }
+        buf[i] = (TXComplex) { cos(angle), sin(angle) };
+    }
+    s->fn[0](&s->sub[0], buf, buf, sizeof(*buf));
+
+    for (int i = 0; i < fft_len; i++) {
+        const TXComplex v = buf[map[i]];
+        s->exp[i] = (TXComplex) { v.re*norm, -v.im*norm };
+    }
+    return 0;
+}
+
+static av_always_inline void TX_NAME(fft_rader)(AVTXContext *s, void *_dst,
+                                                void *_src, ptrdiff_t stride,
+                                                int fft_len, int wide)
+{
+    const TXComplex *src = _src;
+    const TXComplex *kernel = s->exp;
+    TXComplex *dst = _dst, *buf = s->tmp, *product = buf + fft_len;
+    const uint8_t *input_map = (const uint8_t *)(product + fft_len);
+    const uint8_t *output_map = input_map + fft_len;
+    const uint16_t *wide_map = (const uint16_t *)input_map;
+    const uint16_t *wide_output_map = wide ? wide_map + fft_len : NULL;
+    const int *map = s->sub[0].map;
+    const TXComplex first = *src++;
+    TXComplex dc;
+
+    if (wide) {
+        for (int i = 0; i < fft_len; i++)
+            buf[i] = src[wide_map[i]];
+    } else {
+        for (int i = 0; i < fft_len; i++)
+            buf[i] = src[input_map[i]];
+    }
+    s->fn[0](&s->sub[0], buf, buf, sizeof(*buf));
+    dc = (TXComplex) { first.re + buf[0].re, first.im + buf[0].im };
+
+    TX_NAME(fft_convolution_product)(product, buf, kernel, map, fft_len);
+    s->fn[0](&s->sub[0], product, product, sizeof(*product));
+
+    stride /= (ptrdiff_t)sizeof(*dst);
+    *dst = dc;
+    dst += stride;
+    for (int i = 0; i < fft_len; i++)
+        dst[(wide ? wide_output_map[i] : output_map[i])*stride] = (TXComplex) { first.re + product[i].re,
+                                               first.im - product[i].im };
+}
+
+static void TX_NAME(ff_tx_fft_rader257)(AVTXContext *s, void *dst,
+                                        void *src, ptrdiff_t stride)
+{
+    TX_NAME(fft_rader)(s, dst, src, stride, 256, 0);
+}
+
+static void TX_NAME(ff_tx_fft_rader_wide)(AVTXContext *s, void *dst,
+                                          void *src, ptrdiff_t stride)
+{
+    TX_NAME(fft_rader)(s, dst, src, stride, s->len - 1, 1);
+}
+
+#define RADER_CODELET(N, FN)                                                \
+static const FFTXCodelet TX_NAME(ff_tx_fft_rader##N##_def) = {              \
+    .name       = TX_NAME_STR("fft_rader" #N),                              \
+    .function   = TX_NAME(FN),                                              \
+    .type       = TX_TYPE(FFT),                                             \
+    .flags      = AV_TX_UNALIGNED | FF_TX_OUT_OF_PLACE | AV_TX_INPLACE,     \
+    .factors[0] = TX_FACTOR_ANY,                                            \
+    .nb_factors = 1,                                                        \
+    .min_len    = N,                                                        \
+    .max_len    = N,                                                        \
+    .init       = TX_NAME(ff_tx_fft_rader_init),                            \
+    .cpu_flags  = FF_TX_CPU_FLAGS_ALL,                                      \
+    .prio       = FF_TX_PRIO_MIN/8,                                         \
+};
+
+RADER_CODELET(257, ff_tx_fft_rader257)
+RADER_CODELET(641, ff_tx_fft_rader_wide)
+RADER_CODELET(769, ff_tx_fft_rader_wide)
+
 /* Bluestein convolution reuses a power-of-two forward FFT. The inverse
  * convolution uses the same FFT, with conjugation before and after it. */
 static av_cold int TX_NAME(ff_tx_fft_bluestein_init)(AVTXContext *s,
@@ -995,10 +1139,7 @@ static void TX_NAME(ff_tx_fft_bluestein)(AVTXContext *s, void *_dst,
     }
     s->fn[0](&s->sub[0], buf, buf, sizeof(*buf));
 
-    for (int i = 0; i < fft_len; i++) {
-        const TXComplex v = { buf[map[i]].re, -buf[map[i]].im };
-        CMUL3(product[i], v, kernel[i]);
-    }
+    TX_NAME(fft_convolution_product)(product, buf, kernel, map, fft_len);
     s->fn[0](&s->sub[0], product, product, sizeof(*product));
 
     stride /= (ptrdiff_t)sizeof(*dst);
@@ -2367,6 +2508,9 @@ const FFTXCodelet * const TX_NAME(ff_tx_codelet_list)[] = {
     &TX_NAME(ff_tx_fft_pfa_def),
     &TX_NAME(ff_tx_fft_pfa_ns_def),
 #if !defined(TX_INT32)
+    &TX_NAME(ff_tx_fft_rader257_def),
+    &TX_NAME(ff_tx_fft_rader641_def),
+    &TX_NAME(ff_tx_fft_rader769_def),
     &TX_NAME(ff_tx_fft_bluestein_def),
 #endif
     &TX_NAME(ff_tx_fft_naive_def),
