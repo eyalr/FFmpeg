@@ -326,6 +326,7 @@ TESTPROGS = adler32                                                     \
             timecode                                                    \
             timestamp                                                   \
             tree                                                        \
+            tx                                                          \
             twofish                                                     \
             utf8                                                        \
             uuid                                                        \

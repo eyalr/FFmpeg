@@ -1,0 +1,79 @@
+/*
+ * This file is part of FFmpeg.
+ *
+ * FFmpeg is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ *
+ * FFmpeg is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with FFmpeg; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+ */
+
+#include <math.h>
+#include <stdint.h>
+
+#include "libavutil/avassert.h"
+#include "libavutil/mathematics.h"
+#include "libavutil/mem.h"
+#include "libavutil/tx.h"
+
+/* Two shifted complex impulses have a known spectrum in either direction.
+ * The mixed length also checks a strided output into a PFA subtransform. */
+#define CHECK_FFT(NAME, TYPE, COMPLEX, TOL)                                    \
+static void NAME(int len, int inv, uint64_t flags)                             \
+{                                                                             \
+    AVTXContext *ctx = NULL;                                                  \
+    av_tx_fn fn;                                                              \
+    COMPLEX *src = av_calloc(len + 1, sizeof(*src));                           \
+    COMPLEX *dst = av_calloc(len + 1, sizeof(*dst));                           \
+    COMPLEX *in, *out;                                                        \
+    const int offset = !!(flags & AV_TX_UNALIGNED);                            \
+    const double angle = (inv ? 2.0 : -2.0) * M_PI / len;                     \
+                                                                              \
+    av_assert0(src && dst);                                                   \
+    in = src + offset;                                                        \
+    out = (flags & AV_TX_INPLACE) ? in : dst + offset;                         \
+    in[2] = (COMPLEX) { 0.5, -0.25 };                                         \
+    in[len - 3] = (COMPLEX) { -0.25, 0.75 };                                  \
+                                                                              \
+    av_assert0(av_tx_init(&ctx, &fn, TYPE, inv, len, NULL, flags) == 0);        \
+    fn(ctx, out, in, sizeof(*in));                                             \
+    for (int k = 0; k < len; k++) {                                            \
+        const double a = 2*k*angle, b = -3*k*angle;                             \
+        const double re = 0.5*cos(a) + 0.25*sin(a)                            \
+                        - 0.25*cos(b) - 0.75*sin(b);                          \
+        const double im = 0.5*sin(a) - 0.25*cos(a)                            \
+                        - 0.25*sin(b) + 0.75*cos(b);                          \
+        av_assert0(fabs(out[k].re - re) < TOL && fabs(out[k].im - im) < TOL);   \
+    }                                                                         \
+                                                                              \
+    av_tx_uninit(&ctx);                                                        \
+    av_free(src);                                                             \
+    av_free(dst);                                                             \
+}
+
+CHECK_FFT(check_float, AV_TX_FLOAT_FFT, AVComplexFloat, 3e-6)
+CHECK_FFT(check_double, AV_TX_DOUBLE_FFT, AVComplexDouble, 1e-11)
+
+int main(void)
+{
+    const int lengths[] = { 257, 361, 683, 1021, 1279, 1366, 2042 };
+    const uint64_t flags[] = { 0, AV_TX_UNALIGNED, AV_TX_INPLACE,
+                               AV_TX_UNALIGNED | AV_TX_INPLACE };
+
+    for (int i = 0; i < FF_ARRAY_ELEMS(lengths); i++)
+        for (int j = 0; j < FF_ARRAY_ELEMS(flags); j++)
+            for (int inv = 0; inv < 2; inv++) {
+                check_float(lengths[i], inv, flags[j]);
+                check_double(lengths[i], inv, flags[j]);
+            }
+
+    return 0;
+}

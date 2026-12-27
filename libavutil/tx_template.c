@@ -915,6 +915,111 @@ static const FFTXCodelet TX_NAME(ff_tx_fft_inplace_def) = {
     .prio       = FF_TX_PRIO_BASE - 512,
 };
 
+#if !defined(TX_INT32)
+/* Bluestein convolution reuses a power-of-two forward FFT. The inverse
+ * convolution uses the same FFT, with conjugation before and after it. */
+static av_cold int TX_NAME(ff_tx_fft_bluestein_init)(AVTXContext *s,
+                                                    const FFTXCodelet *cd,
+                                                    uint64_t flags,
+                                                    FFTXCodeletOptions *opts,
+                                                    int len, int inv,
+                                                    const void *scale)
+{
+    FFTXCodeletOptions fft_opts = { .map_dir = FF_TX_MAP_GATHER };
+    const int fft_len = 1 << av_ceil_log2(2*len - 1);
+    const double phase = (inv ? M_PI : -M_PI) / len;
+    const TXSample norm = 1.0 / fft_len;
+    TXComplex *chirp, *kernel, *buf, *spectrum;
+    const int *map;
+    int ret;
+
+    ret = ff_tx_init_subtx(s, TX_TYPE(FFT),
+                          FF_TX_ALIGNED | AV_TX_INPLACE | FF_TX_PRESHUFFLE,
+                          &fft_opts, fft_len, 0, NULL);
+    if (ret < 0)
+        return AVERROR(ENOSYS);
+
+    /* Keep the direct fallback available if the convolution buffers cannot
+     * be allocated. The planner frees a partially initialized codelet. */
+    s->exp = av_malloc_array(len + fft_len, sizeof(*s->exp));
+    s->tmp = av_malloc_array(2 * fft_len, sizeof(*s->tmp));
+    if (!s->exp || !s->tmp)
+        return AVERROR(ENOSYS);
+
+    chirp = s->exp;
+    kernel = chirp + len;
+    buf = s->tmp;
+    spectrum = buf + fft_len;
+    map = s->sub[0].map;
+
+    memset(buf + len, 0, (fft_len - 2*len + 1) * sizeof(*buf));
+    for (int i = 0; i < len; i++) {
+        const double angle = phase * ((int64_t)i*i % (2*len));
+        chirp[i] = (TXComplex) { cos(angle), sin(angle) };
+        buf[i] = (TXComplex) { chirp[i].re, -chirp[i].im };
+        if (i)
+            buf[fft_len - i] = buf[i];
+    }
+
+    for (int i = 0; i < fft_len; i++)
+        spectrum[i] = buf[map[i]];
+    s->fn[0](&s->sub[0], spectrum, spectrum, sizeof(*spectrum));
+    /* Store the kernel in the second FFT's input order and fold in its
+     * normalization and conjugation. */
+    for (int i = 0; i < fft_len; i++) {
+        const TXComplex v = spectrum[map[i]];
+        kernel[i] = (TXComplex) { v.re * norm, -v.im * norm };
+    }
+
+    return 0;
+}
+
+static void TX_NAME(ff_tx_fft_bluestein)(AVTXContext *s, void *_dst,
+                                         void *_src, ptrdiff_t stride)
+{
+    const int len = s->len, fft_len = s->sub[0].len;
+    const int *map = s->sub[0].map;
+    const TXComplex *src = _src;
+    const TXComplex *chirp = s->exp, *kernel = chirp + len;
+    TXComplex *dst = _dst, *buf = s->tmp, *product = buf + fft_len;
+
+    for (int i = 0; i < fft_len; i++) {
+        const int j = map[i];
+        if (j < len)
+            CMUL3(buf[i], src[j], chirp[j]);
+        else
+            buf[i] = (TXComplex) { 0 };
+    }
+    s->fn[0](&s->sub[0], buf, buf, sizeof(*buf));
+
+    for (int i = 0; i < fft_len; i++) {
+        const TXComplex v = { buf[map[i]].re, -buf[map[i]].im };
+        CMUL3(product[i], v, kernel[i]);
+    }
+    s->fn[0](&s->sub[0], product, product, sizeof(*product));
+
+    stride /= (ptrdiff_t)sizeof(*dst);
+    for (int i = 0; i < len; i++) {
+        const TXComplex v = { product[i].re, -product[i].im };
+        CMUL3(dst[i*stride], v, chirp[i]);
+    }
+}
+
+static const FFTXCodelet TX_NAME(ff_tx_fft_bluestein_def) = {
+    .name       = TX_NAME_STR("fft_bluestein"),
+    .function   = TX_NAME(ff_tx_fft_bluestein),
+    .type       = TX_TYPE(FFT),
+    .flags      = AV_TX_UNALIGNED | FF_TX_OUT_OF_PLACE | AV_TX_INPLACE,
+    .factors[0] = TX_FACTOR_ANY,
+    .nb_factors = 1,
+    .min_len    = 257,
+    .max_len    = 65536, /* The largest portable power-of-two FFT is 131072. */
+    .init       = TX_NAME(ff_tx_fft_bluestein_init),
+    .cpu_flags  = FF_TX_CPU_FLAGS_ALL,
+    .prio       = FF_TX_PRIO_MIN/4,
+};
+#endif
+
 static av_cold int TX_NAME(ff_tx_fft_init_naive_tab)(AVTXContext *s,
                                                      const FFTXCodelet *cd,
                                                      uint64_t flags,
@@ -2258,6 +2363,9 @@ const FFTXCodelet * const TX_NAME(ff_tx_codelet_list)[] = {
     &TX_NAME(ff_tx_fft_inplace_small_def),
     &TX_NAME(ff_tx_fft_pfa_def),
     &TX_NAME(ff_tx_fft_pfa_ns_def),
+#if !defined(TX_INT32)
+    &TX_NAME(ff_tx_fft_bluestein_def),
+#endif
     &TX_NAME(ff_tx_fft_naive_def),
     &TX_NAME(ff_tx_fft_naive_tab_def),
     &TX_NAME(ff_tx_mdct_fwd_def),
