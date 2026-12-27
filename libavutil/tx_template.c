@@ -926,7 +926,9 @@ static av_cold int TX_NAME(ff_tx_fft_bluestein_init)(AVTXContext *s,
                                                     const void *scale)
 {
     FFTXCodeletOptions fft_opts = { .map_dir = FF_TX_MAP_GATHER };
-    const int fft_len = 1 << av_ceil_log2(2*len - 1);
+    /* The kernel is even, so the two endpoints at ±(len - 1) can
+     * share a slot when the convolution length is exactly 2*len - 2. */
+    const int fft_len = 1 << av_ceil_log2(2*len - 2);
     const double phase = (inv ? M_PI : -M_PI) / len;
     const TXSample norm = 1.0 / fft_len;
     TXComplex *chirp, *kernel, *buf, *spectrum;
@@ -952,7 +954,8 @@ static av_cold int TX_NAME(ff_tx_fft_bluestein_init)(AVTXContext *s,
     spectrum = buf + fft_len;
     map = s->sub[0].map;
 
-    memset(buf + len, 0, (fft_len - 2*len + 1) * sizeof(*buf));
+    if (fft_len >= 2*len - 1)
+        memset(buf + len, 0, (fft_len - 2*len + 1) * sizeof(*buf));
     for (int i = 0; i < len; i++) {
         const double angle = phase * ((int64_t)i*i % (2*len));
         chirp[i] = (TXComplex) { cos(angle), sin(angle) };

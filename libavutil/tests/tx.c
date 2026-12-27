@@ -24,8 +24,9 @@
 #include "libavutil/mem.h"
 #include "libavutil/tx.h"
 
-/* Two shifted complex impulses have a known spectrum in either direction.
- * The mixed length also checks a strided output into a PFA subtransform. */
+/* Shifted complex impulses have a known spectrum in either direction.
+ * Include both input endpoints to exercise the Bluestein kernel endpoints.
+ * Mixed lengths also check strided output into PFA subtransforms. */
 #define CHECK_FFT(NAME, TYPE, COMPLEX, TOL)                                    \
 static void NAME(int len, int inv, uint64_t flags)                             \
 {                                                                             \
@@ -40,18 +41,22 @@ static void NAME(int len, int inv, uint64_t flags)                             \
     av_assert0(src && dst);                                                   \
     in = src + offset;                                                        \
     out = (flags & AV_TX_INPLACE) ? in : dst + offset;                         \
+    in[0] = (COMPLEX) { 0.125, -0.25 };                                       \
     in[2] = (COMPLEX) { 0.5, -0.25 };                                         \
     in[len - 3] = (COMPLEX) { -0.25, 0.75 };                                  \
+    in[len - 1] = (COMPLEX) { 0.25, 0.125 };                                  \
                                                                               \
-    av_assert0(av_tx_init(&ctx, &fn, TYPE, inv, len, NULL, flags) == 0);        \
-    fn(ctx, out, in, sizeof(*in));                                             \
-    for (int k = 0; k < len; k++) {                                            \
-        const double a = 2*k*angle, b = -3*k*angle;                             \
-        const double re = 0.5*cos(a) + 0.25*sin(a)                            \
-                        - 0.25*cos(b) - 0.75*sin(b);                          \
-        const double im = 0.5*sin(a) - 0.25*cos(a)                            \
-                        - 0.25*sin(b) + 0.75*cos(b);                          \
-        av_assert0(fabs(out[k].re - re) < TOL && fabs(out[k].im - im) < TOL);   \
+    av_assert0(av_tx_init(&ctx, &fn, TYPE, inv, len, NULL, flags) == 0);      \
+    fn(ctx, out, in, sizeof(*in));                                            \
+    for (int k = 0; k < len; k++) {                                           \
+        const double a = 2*k*angle, b = -3*k*angle, c = -k*angle;             \
+        const double re = 0.125 + 0.5*cos(a) + 0.25*sin(a)                    \
+                        - 0.25*cos(b) - 0.75*sin(b)                           \
+                        + 0.25*cos(c) - 0.125*sin(c);                         \
+        const double im = -0.25 + 0.5*sin(a) - 0.25*cos(a)                    \
+                        - 0.25*sin(b) + 0.75*cos(b)                           \
+                        + 0.25*sin(c) + 0.125*cos(c);                         \
+        av_assert0(fabs(out[k].re - re) < TOL && fabs(out[k].im - im) < TOL); \
     }                                                                         \
                                                                               \
     av_tx_uninit(&ctx);                                                        \
@@ -64,7 +69,9 @@ CHECK_FFT(check_double, AV_TX_DOUBLE_FFT, AVComplexDouble, 1e-11)
 
 int main(void)
 {
-    const int lengths[] = { 257, 361, 683, 1021, 1279, 1366, 2042 };
+    const int lengths[] = {
+        257, 361, 513, 514, 683, 1021, 1025, 1279, 1366, 2042, 4097,
+    };
     const uint64_t flags[] = { 0, AV_TX_UNALIGNED, AV_TX_INPLACE,
                                AV_TX_UNALIGNED | AV_TX_INPLACE };
 
