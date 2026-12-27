@@ -479,6 +479,51 @@ static av_always_inline void fft15(TXComplex *out, TXComplex *in,
     fft5_m3(out, tmp + 10, stride);
 }
 
+#if !defined(TX_INT32)
+/* The PFA requires coprime factors. These Cooley-Tukey codelets can also
+ * serve as leaves of larger PFA transforms. */
+#define DECL_FFT_MIXED(n, m, r)                                                \
+static TXComplex TX_NAME(fft##n##_twiddles)[(m - 1)*(r - 1)];                   \
+static AVOnce TX_NAME(fft##n##_once) = AV_ONCE_INIT;                            \
+                                                                              \
+static av_cold void TX_NAME(ff_tx_init_tab_##n)(void)                           \
+{                                                                             \
+    for (int k = 1; k < r; k++) {                                             \
+        for (int j = 1; j < m; j++) {                                         \
+            const double angle = -2.0*M_PI*k*j/n;                             \
+            TX_NAME(fft##n##_twiddles)[(k - 1)*(m - 1) + j - 1] =              \
+                (TXComplex) { cos(angle), sin(angle) };                        \
+        }                                                                     \
+    }                                                                         \
+}                                                                             \
+                                                                              \
+static void fft##n(TXComplex *out, TXComplex *in, ptrdiff_t stride)             \
+{                                                                             \
+    TXComplex tmp[n];                                                         \
+                                                                              \
+    for (int j = 0; j < m; j++) {                                             \
+        TXComplex lane[r];                                                    \
+        for (int i = 0; i < r; i++)                                           \
+            lane[i] = in[j + i*m];                                            \
+        fft##r(tmp + j, lane, m);                                              \
+    }                                                                         \
+                                                                              \
+    fft##m(out, tmp, stride*r);                                               \
+    for (int k = 1; k < r; k++) {                                             \
+        TXComplex lane[m];                                                    \
+        const TXComplex *tw = TX_NAME(fft##n##_twiddles) + (k - 1)*(m - 1);     \
+        lane[0] = tmp[k*m];                                                   \
+        for (int j = 1; j < m; j++)                                           \
+            CMUL3(lane[j], tmp[k*m + j], tw[j - 1]);                           \
+        fft##m(out + k*stride, lane, stride*r);                                \
+    }                                                                         \
+}
+
+DECL_FFT_MIXED(25, 5, 5)
+DECL_FFT_MIXED(27, 9, 3)
+DECL_FFT_MIXED(49, 7, 7)
+#endif
+
 static av_cold int TX_NAME(ff_tx_fft_factor_init)(AVTXContext *s,
                                                   const FFTXCodelet *cd,
                                                   uint64_t flags,
@@ -488,6 +533,24 @@ static av_cold int TX_NAME(ff_tx_fft_factor_init)(AVTXContext *s,
 {
     int ret = 0;
     TX_TAB(ff_tx_init_tabs)(len);
+
+#if !defined(TX_INT32)
+    switch (len) {
+    case 25:
+        TX_TAB(ff_tx_init_tabs)(5);
+        ff_thread_once(&TX_NAME(fft25_once), TX_NAME(ff_tx_init_tab_25));
+        break;
+    case 27:
+        TX_TAB(ff_tx_init_tabs)(3);
+        TX_TAB(ff_tx_init_tabs)(9);
+        ff_thread_once(&TX_NAME(fft27_once), TX_NAME(ff_tx_init_tab_27));
+        break;
+    case 49:
+        TX_TAB(ff_tx_init_tabs)(7);
+        ff_thread_once(&TX_NAME(fft49_once), TX_NAME(ff_tx_init_tab_49));
+        break;
+    }
+#endif
 
     if (len == 15)
         ret = ff_tx_gen_pfa_input_map(s, opts, 3, 5);
@@ -540,6 +603,11 @@ DECL_FACTOR_F(5)
 DECL_FACTOR_F(7)
 DECL_FACTOR_F(9)
 DECL_FACTOR_S(15)
+#if !defined(TX_INT32)
+DECL_FACTOR_F(25)
+DECL_FACTOR_F(27)
+DECL_FACTOR_F(49)
+#endif
 
 #define BUTTERFLIES(a0, a1, a2, a3)            \
     do {                                       \
@@ -2173,6 +2241,16 @@ const FFTXCodelet * const TX_NAME(ff_tx_codelet_list)[] = {
     &TX_NAME(ff_tx_fft5_fwd_def),
     &TX_NAME(ff_tx_fft7_fwd_def),
     &TX_NAME(ff_tx_fft9_fwd_def),
+
+#if !defined(TX_INT32)
+    /* Mixed-radix codelets */
+    &TX_NAME(ff_tx_fft25_ns_def),
+    &TX_NAME(ff_tx_fft27_ns_def),
+    &TX_NAME(ff_tx_fft49_ns_def),
+    &TX_NAME(ff_tx_fft25_fwd_def),
+    &TX_NAME(ff_tx_fft27_fwd_def),
+    &TX_NAME(ff_tx_fft49_fwd_def),
+#endif
 
     /* Standalone transforms */
     &TX_NAME(ff_tx_fft_def),
