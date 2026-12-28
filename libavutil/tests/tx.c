@@ -97,7 +97,8 @@ CHECK_DC(check_dc_double, AV_TX_DOUBLE_FFT, double, AVComplexDouble, 43)
 int main(void)
 {
     const int lengths[] = {
-        257, 361, 513, 514, 641, 683, 769, 1021, 1025, 1279, 1282, 1366, 1538, 2042, 4097,
+        257, 361, 449, 513, 514, 577, 641, 683, 769, 898, 1021, 1025,
+        1153, 1154, 1279, 1282, 1366, 1538, 1601, 2042, 2306, 3202, 4097,
     };
     const uint64_t flags[] = { 0, AV_TX_UNALIGNED, AV_TX_INPLACE,
                                AV_TX_UNALIGNED | AV_TX_INPLACE };
@@ -114,6 +115,10 @@ int main(void)
         check_dc_float(514, inv);
         check_dc_double(257, inv);
         check_dc_double(514, inv);
+        check_dc_float(577, inv);
+        check_dc_float(1154, inv);
+        check_dc_double(577, inv);
+        check_dc_double(1154, inv);
     }
 
     return 0;
