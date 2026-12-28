@@ -963,12 +963,12 @@ static av_cold int TX_NAME(ff_tx_fft_rader_init)(AVTXContext *s,
     const int fft_len = len - 1;
     const int wide = len != 257;
     const size_t index_size = wide ? sizeof(uint16_t) : sizeof(uint8_t);
-    uint16_t *perm;
+    uint16_t *inverse_powers;
     const double phase = (inv ? 2.0 : -2.0)*M_PI/len;
     const TXSample norm = 1.0/fft_len;
     TXComplex *buf;
     uint8_t *maps;
-    const int *map, *pfa_out = NULL;
+    const int *fft_input_map, *pfa_output_map = NULL;
     int ret, generator;
 
     /* Inverse primitive roots modulo the FFT length. */
@@ -989,52 +989,62 @@ static av_cold int TX_NAME(ff_tx_fft_rader_init)(AVTXContext *s,
     if (ret < 0)
         return AVERROR(ENOSYS);
 
-    map = s->sub[0].map;
+    fft_input_map = s->sub[0].map;
     if (wide && s->fn[0] == TX_NAME(ff_tx_fft_pfa_ns))
-        pfa_out = map + fft_len;
+        pfa_output_map = fft_input_map + fft_len;
 
+    /* The fused PFA path keeps its spectrum in the subtransform's scratch.
+     * Lay out tmp as one FFT buffer and three maps for PFA, or two FFT
+     * buffers and two maps for the other path. */
     s->exp = av_malloc_array(fft_len, sizeof(*s->exp));
-    if (pfa_out)
-        s->tmp = av_malloc(fft_len*(sizeof(*s->tmp) + 3*sizeof(uint16_t)));
+    if (pfa_output_map)
+        s->tmp = av_malloc(fft_len * (sizeof(*s->tmp) + 3 * sizeof(uint16_t)));
     else
-        s->tmp = av_malloc(2*fft_len*(sizeof(*s->tmp) + index_size));
+        s->tmp = av_malloc(2 * fft_len * (sizeof(*s->tmp) + index_size));
     if (!s->exp || !s->tmp)
         return AVERROR(ENOSYS);
 
-    perm = (uint16_t *)s->exp;
+    /* Borrow the kernel storage until its coefficients are ready. The
+     * indices are relative to the first non-DC sample or output. */
+    inverse_powers = (uint16_t *)s->exp;
     buf = s->tmp;
-    maps = (uint8_t *)(buf + (pfa_out ? fft_len : 2*fft_len));
+    maps = (uint8_t *)(buf + (pfa_output_map ? fft_len : 2 * fft_len));
 
     for (int i = 0, j = 1; i < fft_len; i++, j = j*generator % len)
-        perm[i] = j - 1;
+        inverse_powers[i] = j - 1;
 
     for (int i = 0; i < fft_len; i++) {
-        const int j = map[i];
-        const double angle = phase*(perm[j] + 1);
-        const int input = perm[j ? fft_len - j : 0];
-        if (pfa_out) {
+        const int j = fft_input_map[i];
+        const double angle = phase * (inverse_powers[j] + 1);
+        /* Negate the exponent modulo fft_len to get the forward power. */
+        const int input = inverse_powers[j ? fft_len - j : 0];
+
+        if (pfa_output_map) {
             uint16_t *pfa_maps = (uint16_t *)maps;
-            /* Compose the PFA output shuffle with both Rader consumers. */
             pfa_maps[i] = input;
-            pfa_maps[fft_len + i] = pfa_out[j];
-            pfa_maps[2*fft_len + pfa_out[i]] = perm[i];
+            /* Gather the spectrum into the next FFT's input order. */
+            pfa_maps[fft_len + i] = pfa_output_map[j];
+            /* Scatter the final spectrum directly from CRT order. */
+            pfa_maps[2 * fft_len + pfa_output_map[i]] = inverse_powers[i];
         } else if (wide) {
             ((uint16_t *)maps)[i] = input;
-            ((uint16_t *)maps)[fft_len + i] = perm[i];
+            ((uint16_t *)maps)[fft_len + i] = inverse_powers[i];
         } else {
             maps[i] = input;
-            maps[fft_len + i] = perm[i];
+            maps[fft_len + i] = inverse_powers[i];
         }
         buf[i] = (TXComplex) { cos(angle), sin(angle) };
     }
     s->fn[0](&s->sub[0], buf, buf, sizeof(*buf));
 
+    /* Store the kernel in the second FFT's input order, folding in the
+     * normalization and conjugation. This overwrites inverse_powers. */
     for (int i = 0; i < fft_len; i++) {
-        const TXComplex v = buf[map[i]];
+        const TXComplex v = buf[fft_input_map[i]];
         s->exp[i] = (TXComplex) { v.re*norm, -v.im*norm };
     }
     /* The fused caller uses neither half of the PFA map at runtime. */
-    if (pfa_out)
+    if (pfa_output_map)
         av_freep(&s->sub[0].map);
     return 0;
 }
@@ -1048,15 +1058,15 @@ static av_always_inline void TX_NAME(fft_rader)(AVTXContext *s, void *_dst,
     TXComplex *dst = _dst, *buf = s->tmp, *product = buf + fft_len;
     const uint8_t *input_map = (const uint8_t *)(product + fft_len);
     const uint8_t *output_map = input_map + fft_len;
-    const uint16_t *wide_map = (const uint16_t *)input_map;
-    const uint16_t *wide_output_map = wide ? wide_map + fft_len : NULL;
-    const int *map = s->sub[0].map;
+    const uint16_t *wide_input_map = (const uint16_t *)input_map;
+    const uint16_t *wide_output_map = wide ? wide_input_map + fft_len : NULL;
+    const int *fft_input_map = s->sub[0].map;
     const TXComplex first = *src++;
     TXComplex dc;
 
     if (wide) {
         for (int i = 0; i < fft_len; i++)
-            buf[i] = src[wide_map[i]];
+            buf[i] = src[wide_input_map[i]];
     } else {
         for (int i = 0; i < fft_len; i++)
             buf[i] = src[input_map[i]];
@@ -1064,15 +1074,17 @@ static av_always_inline void TX_NAME(fft_rader)(AVTXContext *s, void *_dst,
     s->fn[0](&s->sub[0], buf, buf, sizeof(*buf));
     dc = (TXComplex) { first.re + buf[0].re, first.im + buf[0].im };
 
-    TX_NAME(fft_convolution_product)(product, buf, kernel, map, fft_len);
+    TX_NAME(fft_convolution_product)(product, buf, kernel, fft_input_map, fft_len);
     s->fn[0](&s->sub[0], product, product, sizeof(*product));
 
     stride /= (ptrdiff_t)sizeof(*dst);
     *dst = dc;
     dst += stride;
-    for (int i = 0; i < fft_len; i++)
-        dst[(wide ? wide_output_map[i] : output_map[i])*stride] = (TXComplex) { first.re + product[i].re,
-                                               first.im - product[i].im };
+    for (int i = 0; i < fft_len; i++) {
+        const int index = wide ? wide_output_map[i] : output_map[i];
+        dst[index * stride] = (TXComplex) { first.re + product[i].re,
+                                            first.im - product[i].im };
+    }
 }
 
 static void TX_NAME(ff_tx_fft_rader257)(AVTXContext *s, void *dst,
@@ -1098,9 +1110,10 @@ static void TX_NAME(fft_rader_pfa)(AVTXContext *s, void *_dst,
     spectrum = TX_NAME(fft_pfa_ns_internal)(&s->sub[0], buf);
     dc = (TXComplex) { first.re + spectrum[0].re, first.im + spectrum[0].im };
 
+    /* The spectrum lives in the PFA scratch, so buf can hold the product. */
     for (int i = 0; i < fft_len; i++) {
-        const TXComplex v = { spectrum[product_map[i]].re,
-                             -spectrum[product_map[i]].im };
+        const int index = product_map[i];
+        const TXComplex v = { spectrum[index].re, -spectrum[index].im };
         CMUL3(buf[i], v, kernel[i]);
     }
     spectrum = TX_NAME(fft_pfa_ns_internal)(&s->sub[0], buf);
@@ -1109,8 +1122,8 @@ static void TX_NAME(fft_rader_pfa)(AVTXContext *s, void *_dst,
     *dst = dc;
     dst += stride;
     for (int i = 0; i < fft_len; i++)
-        dst[output_map[i]*stride] = (TXComplex) { first.re + spectrum[i].re,
-                                                  first.im - spectrum[i].im };
+        dst[output_map[i] * stride] = (TXComplex) { first.re + spectrum[i].re,
+                                                   first.im - spectrum[i].im };
 }
 
 static void TX_NAME(ff_tx_fft_rader_wide)(AVTXContext *s, void *dst,
