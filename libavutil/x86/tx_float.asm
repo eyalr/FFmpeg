@@ -1934,3 +1934,52 @@ cglobal fft_pfa_15xM_ns_float, 4, 14, 16, 320, ctx, out, in, stride, len, lut, b
 PFA_15_FN avx2, 0
 PFA_15_FN avx2, 1
 %endif
+
+%if ARCH_X86_64
+; int ff_tx_rdft_pairs_float_avx2(AVComplexFloat *data, const float *fact, int len4)
+; Process four mirrored bin pairs, leaving DC, Nyquist and the midpoint to C.
+INIT_YMM avx2
+cglobal rdft_pairs_float, 3, 6, 9, data, fact, len4, high, tsin, idx
+    mov          len4d, len4d
+    lea          highq, [dataq + len4q*8]
+    lea          highq, [highq + len4q*8 - 32]
+    vbroadcastsd    m6, [factq + 16]       ; even scales
+    vbroadcastsd    m7, [factq + 24]       ; odd scales
+    movaps          m8, [mask_pmpmpmpm]
+    add          factq, 32                 ; cosine table
+    lea          tsinq, [factq + len4q*4]
+    sub          len4d, 3
+    mov           idxd, 1
+.loop:
+    movups          m0, [dataq + idxq*8]
+    vpermpd         m1, [highq], q0123
+    xorps           m1, m8                 ; conjugate mirrored bins
+    addps           m2, m0, m1
+    subps           m0, m1
+    mulps           m2, m6                 ; even
+    vpermilps       m0, m0, q2301
+    mulps           m0, m7                 ; odd
+
+    vpmovzxdq       m3, [factq + idxq*4]
+    vpmovzxdq       m4, [tsinq + idxq*4]
+    movsldup        m3, m3                 ; duplicate each cosine and sine
+    movsldup        m4, m4
+    vpermilps       m1, m0, q2301
+    mulps           m0, m3
+    mulps           m1, m4
+    addsubps        m5, m1, m0             ; reverse the real subtraction for high bins
+    addsubps        m0, m1                 ; rotated odd
+
+    addps           m1, m2, m5
+    xorps           m2, m8
+    addps           m0, m2
+    vpermpd         m1, m1, q0123
+    movups  [dataq + idxq*8], m0
+    movups         [highq], m1
+    sub          highq, 32
+    add           idxd, 4
+    cmp           idxd, len4d
+    jl .loop
+    mov            eax, idxd
+    RET
+%endif

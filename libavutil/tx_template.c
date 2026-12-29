@@ -25,6 +25,7 @@
  */
 
 #include "attributes_internal.h"
+#include "cpu.h"
 #include "mem.h"
 
 /* Hidden, so that assembly can address the tables PC-relatively even when
@@ -2067,9 +2068,8 @@ static av_cold int TX_NAME(ff_tx_rdft_init)(AVTXContext *s,
     return 0;
 }
 
-#define DECL_RDFT(n, inv)                                                      \
-static void TX_NAME(ff_tx_rdft_ ##n)(AVTXContext *s, void *_dst,               \
-                                     void *_src, ptrdiff_t stride)             \
+#define RDFT_FUNC(func, inv, first)                                              \
+static void func(AVTXContext *s, void *_dst, void *_src, ptrdiff_t stride)       \
 {                                                                              \
     const int len2 = s->len >> 1;                                              \
     const int len4 = s->len >> 2;                                              \
@@ -2095,7 +2095,7 @@ static void TX_NAME(ff_tx_rdft_ ##n)(AVTXContext *s, void *_dst,               \
     data[len4].re = MULT(fact[2], data[len4].re);                              \
     data[len4].im = MULT(fact[3], data[len4].im);                              \
                                                                                \
-    for (int i = 1; i < len4; i++) {                                           \
+    for (int i = first; i < len4; i++) {                                       \
         /* Separate even and odd FFTs */                                       \
         t[0].re = MULT(fact[4], (data[i].re + data[len2 - i].re));             \
         t[0].im = MULT(fact[5], (data[i].im - data[len2 - i].im));             \
@@ -2118,7 +2118,10 @@ static void TX_NAME(ff_tx_rdft_ ##n)(AVTXContext *s, void *_dst,               \
         data[len2].re = data[0].im;                                            \
         data[   0].im = data[len2].im = 0;                                     \
     }                                                                          \
-}                                                                              \
+}
+
+#define DECL_RDFT(n, inv)                                                      \
+RDFT_FUNC(TX_NAME(ff_tx_rdft_ ##n), inv, 1)                                    \
                                                                                \
 static const FFTXCodelet TX_NAME(ff_tx_rdft_ ##n## _def) = {                   \
     .name       = TX_NAME_STR("rdft_" #n),                                     \
@@ -2137,6 +2140,20 @@ static const FFTXCodelet TX_NAME(ff_tx_rdft_ ##n## _def) = {                   \
 
 DECL_RDFT(r2c,  0)
 DECL_RDFT(c2r,  1)
+
+/* A SIMD pass returns the first bin still to be processed by the scalar loop.
+ * Both directions share the pass. The sign and scale are in the factor table. */
+#define DECL_RDFT_SIMD(ext)                                                    \
+int TX_FN_NAME(rdft_pairs, ext)(TXComplex *data, const TXSample *fact,          \
+                                int len4);                                     \
+RDFT_FUNC(TX_FN_NAME(rdft, ext), s->inv,                                       \
+          TX_FN_NAME(rdft_pairs, ext)(data, fact, len4))
+
+#if defined(TX_FLOAT) && ARCH_X86_64 && HAVE_AVX2_EXTERNAL
+DECL_RDFT_SIMD(avx2)
+#elif defined(TX_FLOAT) && ARCH_AARCH64 && HAVE_NEON_EXTERNAL
+DECL_RDFT_SIMD(neon)
+#endif
 
 #define DECL_RDFT_HALF(n, mode, mod2)                                          \
 static void TX_NAME(ff_tx_rdft_ ##n)(AVTXContext *s, void *_dst,               \
@@ -2624,6 +2641,13 @@ const FFTXCodelet * const TX_NAME(ff_tx_codelet_list)[] = {
     &TX_NAME(ff_tx_mdct_naive_fwd_def),
     &TX_NAME(ff_tx_mdct_naive_inv_def),
     &TX_NAME(ff_tx_mdct_inv_full_def),
+#if defined(TX_FLOAT) && ARCH_X86_64 && HAVE_AVX2_EXTERNAL
+    TX_DEF(rdft, RDFT, 32, TX_LEN_UNLIMITED, 4, TX_FACTOR_ANY, 128, TX_NAME(ff_tx_rdft_init),
+           avx2, AVX2, AV_TX_INPLACE | AV_TX_UNALIGNED, AV_CPU_FLAG_AVXSLOW),
+#elif defined(TX_FLOAT) && ARCH_AARCH64 && HAVE_NEON_EXTERNAL
+    TX_DEF(rdft, RDFT, 32, TX_LEN_UNLIMITED, 4, TX_FACTOR_ANY, 128, TX_NAME(ff_tx_rdft_init),
+           neon, NEON, AV_TX_INPLACE | AV_TX_UNALIGNED, 0),
+#endif
     &TX_NAME(ff_tx_rdft_r2c_def),
     &TX_NAME(ff_tx_rdft_r2r_def),
     &TX_NAME(ff_tx_rdft_r2r_mod2_def),

@@ -94,14 +94,52 @@ static void NAME(int len, int inv)                                             \
 CHECK_DC(check_dc_float, AV_TX_FLOAT_FFT, float, AVComplexFloat, 14)
 CHECK_DC(check_dc_double, AV_TX_DOUBLE_FFT, double, AVComplexDouble, 43)
 
+/* Check each possible number of remaining bin pairs, including in-place use. */
+static void check_rdft(int len, uint64_t flags)
+{
+    AVTXContext *ctx = NULL;
+    av_tx_fn fn;
+    const float scale = 0.5f, inv_scale = 2.0f / len;
+    const int offset = !!(flags & AV_TX_UNALIGNED);
+    float *src = av_calloc(len + 3, sizeof(*src));
+    float *dst = av_calloc(len + 3, sizeof(*dst));
+    float *in, *out;
+
+    av_assert0(src && dst);
+    in = src + offset;
+    out = (flags & AV_TX_INPLACE) ? in : dst + offset;
+    in[3] = 1.0f;
+    av_assert0(av_tx_init(&ctx, &fn, AV_TX_FLOAT_RDFT, 0, len, &scale, flags) == 0);
+    fn(ctx, out, in, sizeof(float));
+    for (int i = 0; i <= len / 2; i++) {
+        const double angle = -6.0 * M_PI * i / len;
+        av_assert0(fabs(out[2*i    ] - scale * cos(angle)) < 1e-5);
+        av_assert0(fabs(out[2*i + 1] - scale * sin(angle)) < 1e-5);
+    }
+    av_tx_uninit(&ctx);
+
+    av_assert0(av_tx_init(&ctx, &fn, AV_TX_FLOAT_RDFT, 1, len, &inv_scale, flags) == 0);
+    fn(ctx, in, out, sizeof(float));
+    for (int i = 0; i < len; i++)
+        av_assert0(fabs(in[i] - (i == 3)) < 1e-5);
+    av_tx_uninit(&ctx);
+    av_free(src);
+    av_free(dst);
+}
+
 int main(void)
 {
     const int lengths[] = {
         257, 361, 449, 513, 514, 577, 641, 683, 769, 898, 1021, 1025,
         1153, 1154, 1279, 1282, 1366, 1538, 1601, 2042, 2306, 3202, 4097,
     };
+    const int rdft_lengths[] = { 28, 32, 36, 40, 44, 256, 480, 1024 };
     const uint64_t flags[] = { 0, AV_TX_UNALIGNED, AV_TX_INPLACE,
                                AV_TX_UNALIGNED | AV_TX_INPLACE };
+
+    for (int i = 0; i < FF_ARRAY_ELEMS(rdft_lengths); i++)
+        for (int j = 0; j < FF_ARRAY_ELEMS(flags); j++)
+            check_rdft(rdft_lengths[i], flags[j]);
 
     for (int i = 0; i < FF_ARRAY_ELEMS(lengths); i++)
         for (int j = 0; j < FF_ARRAY_ELEMS(flags); j++)

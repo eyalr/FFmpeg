@@ -1792,3 +1792,54 @@ endfunc
 
 FFT_SPLIT_RADIX_FN float, 0
 FFT_SPLIT_RADIX_FN ns_float, 1
+
+// int ff_tx_rdft_pairs_float_neon(AVComplexFloat *data, const float *fact, int len4)
+function ff_tx_rdft_pairs_float_neon, export=1
+        add             x3, x0, w2, uxtw #4
+        sub             x3, x3, #32
+        add             x0, x0, #8
+        add             x1, x1, #16
+        ld4r            {v0.4s, v1.4s, v2.4s, v3.4s}, [x1], #16
+        add             x1, x1, #4
+        add             x4, x1, w2, uxtw #2
+        sub             w2, w2, #3
+        mov             w5, #1
+1:
+        ld2             {v4.4s, v5.4s}, [x0]
+        ld2             {v6.4s, v7.4s}, [x3]
+        ld1             {v16.4s}, [x1], #16                 // cos
+        ld1             {v17.4s}, [x4], #16                 // sin
+        rev64           v6.4s, v6.4s
+        rev64           v7.4s, v7.4s
+        ext             v6.16b, v6.16b, v6.16b, #8          // mirrored bins
+        ext             v7.16b, v7.16b, v7.16b, #8
+        fadd            v18.4s, v4.4s, v6.4s
+        fsub            v19.4s, v5.4s, v7.4s
+        fadd            v20.4s, v5.4s, v7.4s
+        fsub            v21.4s, v4.4s, v6.4s
+        fmul            v18.4s, v18.4s, v0.4s               // even
+        fmul            v19.4s, v19.4s, v1.4s
+        fmul            v20.4s, v20.4s, v2.4s               // odd
+        fmul            v21.4s, v21.4s, v3.4s
+        fneg            v22.4s, v17.4s
+        fmul            v23.4s, v21.4s, v16.4s
+        fmul            v22.4s, v21.4s, v22.4s
+        fmla            v23.4s, v20.4s, v17.4s              // rotated odd
+        fmla            v22.4s, v20.4s, v16.4s
+        fsub            v6.4s, v18.4s, v22.4s
+        fadd            v7.4s, v23.4s, v19.4s
+        fadd            v4.4s, v18.4s, v22.4s
+        fsub            v5.4s, v23.4s, v19.4s
+        rev64           v6.4s, v6.4s
+        rev64           v7.4s, v7.4s
+        ext             v6.16b, v6.16b, v6.16b, #8
+        ext             v7.16b, v7.16b, v7.16b, #8
+        st2             {v4.4s, v5.4s}, [x0], #32
+        st2             {v6.4s, v7.4s}, [x3]
+        sub             x3, x3, #32
+        add             w5, w5, #4
+        cmp             w5, w2
+        b.lt            1b
+        mov             w0, w5
+        ret
+endfunc
