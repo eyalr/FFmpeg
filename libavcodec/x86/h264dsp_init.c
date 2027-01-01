@@ -20,6 +20,7 @@
 
 #include "libavutil/attributes.h"
 #include "libavutil/cpu.h"
+#include "libavutil/intreadwrite.h"
 #include "libavutil/x86/cpu.h"
 #include "libavcodec/h264dsp.h"
 
@@ -181,21 +182,30 @@ H264_BIWEIGHT_10_SSE(4,  10)
 void ff_h264_idct8_add2_8_avx2(uint8_t *left, uint8_t *right,
                                int16_t *block, ptrdiff_t stride);
 
+// Keep the register saves for the two calls off the sparse path.
+static av_noinline void idct8_dense_8_avx2(uint8_t *dst, const int *offset,
+                                           int16_t *block, ptrdiff_t stride)
+{
+    ff_h264_idct8_add2_8_avx2(dst + offset[0], dst + offset[4], block, stride);
+    ff_h264_idct8_add2_8_avx2(dst + offset[8], dst + offset[12], block + 128, stride);
+}
+
 static void idct8_add4_8_avx2(uint8_t *dst, const int *offset, int16_t *block,
                                ptrdiff_t stride, const uint8_t *nnzc)
 {
     // Nonzero counts at scan8[0], scan8[4], scan8[8] and scan8[12].
-    const int a = nnzc[12], b = nnzc[14], c = nnzc[28], d = nnzc[30];
+    const unsigned top    = AV_RN32(nnzc + 12) & 0x00ff00ff;
+    const unsigned bottom = AV_RN32(nnzc + 28) & 0x00ff00ff;
 
-    if (!(a | b | c | d))
+    if (!(top | bottom))
         return;
-    // A single coefficient may be DC or AC. Let SSE2 handle that distinction.
-    if (a < 2 || b < 2 || c < 2 || d < 2) {
+    // Each count is at most 64. Subtracting two sets a sign bit for
+    // zero or one. A borrow can only occur if we already need SSE2.
+    if (((top - 0x00020002) | (bottom - 0x00020002)) & 0x80008000) {
         ff_h264_idct8_add4_8_sse2(dst, offset, block, stride, nnzc);
         return;
     }
-    ff_h264_idct8_add2_8_avx2(dst + offset[0], dst + offset[4], block, stride);
-    ff_h264_idct8_add2_8_avx2(dst + offset[8], dst + offset[12], block + 128, stride);
+    idct8_dense_8_avx2(dst, offset, block, stride);
 }
 #endif
 
