@@ -254,7 +254,7 @@ static void check_idct_multiple(void)
 
     for (bit_depth = 8; bit_depth <= 10; bit_depth++) {
         ff_h264dsp_init(&h, bit_depth, 1);
-        for (func = 0; func < 3; func++) {
+        for (func = 0; func < 3 + (bit_depth == 8); func++) {
             void (*idct)(uint8_t *, const int *, int16_t *, ptrdiff_t, const uint8_t[]) = NULL;
             const char *name;
             int sz = 4, intra = 0;
@@ -270,8 +270,9 @@ static void check_idct_multiple(void)
                 intra = 1;
                 break;
             case 2:
+            case 3: // Exercise the paired transforms on every test run.
                 idct = h.idct8_add4;
-                name = "idct8_add4";
+                name = func == 3 ? "idct8_add4_dense" : "idct8_add4";
                 sz = 8;
                 break;
             }
@@ -285,7 +286,7 @@ static void check_idct_multiple(void)
                 int block_y = (index / 16) * sz;
                 int block_x = index % 16;
                 int offset = (block_y * 16 + block_x) * SIZEOF_PIXEL;
-                int nnz = rnd() % 3;
+                int nnz = func == 3 ? 64 : rnd() % 3;
 
                 randomize_buffers(bit_depth - 8);
                 if (sz == 4)

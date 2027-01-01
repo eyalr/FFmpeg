@@ -220,6 +220,61 @@ cglobal h264_idct8_add_8, 3, 4, 10
     IDCT8_ADD_SSE r0, r1, r2, r3
     RET
 
+%if ARCH_X86_64
+; Two consecutive coefficient blocks, one per 128-bit lane. The destination
+; pointers are independent to preserve the caller's block offset layout.
+INIT_YMM avx2
+cglobal h264_idct8_add2_8, 4, 4, 10, left, right, block, stride
+    ; IDCT8_1D uses m0 and m4 as scratch before reading inputs 0 and 4.
+%macro LOAD_IDCT_PAIR 2
+    mova         xm%1, [blockq+16*%2]
+    vinserti128   m%1, [blockq+16*%2+128], 1
+%endmacro
+    LOAD_IDCT_PAIR 8, 0
+    LOAD_IDCT_PAIR 1, 1
+    LOAD_IDCT_PAIR 2, 2
+    LOAD_IDCT_PAIR 3, 3
+    LOAD_IDCT_PAIR 9, 4
+    LOAD_IDCT_PAIR 5, 5
+    LOAD_IDCT_PAIR 6, 6
+    LOAD_IDCT_PAIR 7, 7
+
+    IDCT8_1D     m8, m9
+    TRANSPOSE8x8W 0, 1, 2, 3, 4, 5, 6, 7, 8
+    vpbroadcastw m9, [pw_32]
+    paddw        m0, m9
+    SWAP          0, 8
+    SWAP          4, 9
+    IDCT8_1D     m8, m9
+
+    pxor         m9, m9
+%macro ADD_IDCT_PAIR 1
+    movu [blockq+32*%1], m9
+    movq        xm8, [leftq]
+    movhps      xm8, [rightq]
+    pmovzxbw     m8, xm8
+    psraw  m%1, 6
+    paddw        m8, m%1
+    vextracti128 xm%1, m8, 1
+    packuswb    xm8, xm%1
+    movq    [leftq], xm8
+    movhps [rightq], xm8
+%if %1 < 7
+    add       leftq, strideq
+    add      rightq, strideq
+%endif
+%endmacro
+    ADD_IDCT_PAIR 0
+    ADD_IDCT_PAIR 1
+    ADD_IDCT_PAIR 2
+    ADD_IDCT_PAIR 3
+    ADD_IDCT_PAIR 4
+    ADD_IDCT_PAIR 5
+    ADD_IDCT_PAIR 6
+    ADD_IDCT_PAIR 7
+    RET
+%endif
+
 %macro DC_ADD_INIT 3
     add         %1d, 32
     sar         %1d, 6

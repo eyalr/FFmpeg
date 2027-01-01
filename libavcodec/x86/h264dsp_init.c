@@ -177,6 +177,28 @@ H264_BIWEIGHT_10_SSE(16, 10)
 H264_BIWEIGHT_10_SSE(8,  10)
 H264_BIWEIGHT_10_SSE(4,  10)
 
+#if ARCH_X86_64 && HAVE_AVX2_EXTERNAL && HAVE_SSE2_EXTERNAL
+void ff_h264_idct8_add2_8_avx2(uint8_t *left, uint8_t *right,
+                               int16_t *block, ptrdiff_t stride);
+
+static void idct8_add4_8_avx2(uint8_t *dst, const int *offset, int16_t *block,
+                               ptrdiff_t stride, const uint8_t *nnzc)
+{
+    // Nonzero counts at scan8[0], scan8[4], scan8[8] and scan8[12].
+    const int a = nnzc[12], b = nnzc[14], c = nnzc[28], d = nnzc[30];
+
+    if (!(a | b | c | d))
+        return;
+    // A single coefficient may be DC or AC. Let SSE2 handle that distinction.
+    if (a < 2 || b < 2 || c < 2 || d < 2) {
+        ff_h264_idct8_add4_8_sse2(dst, offset, block, stride, nnzc);
+        return;
+    }
+    ff_h264_idct8_add2_8_avx2(dst + offset[0], dst + offset[4], block, stride);
+    ff_h264_idct8_add2_8_avx2(dst + offset[8], dst + offset[12], block + 128, stride);
+}
+#endif
+
 av_cold void ff_h264dsp_init_x86(H264DSPContext *c, const int bit_depth,
                                  const int chroma_format_idc)
 {
@@ -228,6 +250,10 @@ av_cold void ff_h264dsp_init_x86(H264DSPContext *c, const int bit_depth,
             c->idct_add        = ff_h264_idct_add_8_sse2;
             c->idct_dc_add     = ff_h264_idct_dc_add_8_sse2;
         }
+#if ARCH_X86_64 && HAVE_AVX2_EXTERNAL && HAVE_SSE2_EXTERNAL
+        if (EXTERNAL_AVX2_FAST(cpu_flags))
+            c->idct8_add4 = idct8_add4_8_avx2;
+#endif
         if (EXTERNAL_SSSE3(cpu_flags)) {
             c->biweight_pixels_tab[0] = ff_h264_biweight_16_ssse3;
             c->biweight_pixels_tab[1] = ff_h264_biweight_8_ssse3;
