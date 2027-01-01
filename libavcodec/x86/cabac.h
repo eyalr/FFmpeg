@@ -267,11 +267,20 @@ static av_always_inline int get_cabac_bypass_x86(CABACContext *c)
         "movl        %c6(%2), %k1       \n\t"
         "movl        %c3(%2), %%eax     \n\t"
         "shl             $17, %k1       \n\t"
+#if HAVE_FAST_CMOV
+        // Select the next low from the sign of the trial subtraction.
+        "add           %%eax, %%eax     \n\t"
+        "mov           %%eax, %%edx     \n\t"
+        "sub             %k1, %%edx     \n\t"
+        "cmovns        %%edx, %%eax     \n\t"
+        "sar             $31, %%edx     \n\t"
+#else
         "add           %%eax, %%eax     \n\t"
         "sub             %k1, %%eax     \n\t"
         "cdq                            \n\t"
         "and           %%edx, %k1       \n\t"
         "add             %k1, %%eax     \n\t"
+#endif
         "inc           %%edx            \n\t"
         "test           %%ax, %%ax      \n\t"
         "jnz              1f            \n\t"
