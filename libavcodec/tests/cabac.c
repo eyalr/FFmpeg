@@ -144,6 +144,16 @@ int main(void){
     uint8_t state[10]= {0};
     AVLFG prng;
 
+#ifdef H264_LPS_SHIFT_OFFSET
+    for (i = 0; i < 512; i++) {
+        if (ff_h264_cabac_tables[H264_LPS_SHIFT_OFFSET + i] !=
+            ff_h264_norm_shift[ff_h264_lps_range[i]]) {
+            av_log(NULL, AV_LOG_ERROR, "Incorrect LPS shift at %d\n", i);
+            return 1;
+        }
+    }
+#endif
+
     av_lfg_init(&prng, 1);
     init_cabac_encoder(&c, b, SIZE);
 

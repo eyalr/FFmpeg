@@ -29,11 +29,17 @@
 
 #include <stdint.h>
 
-extern const uint8_t ff_h264_cabac_tables[512 + 4*2*64 + 4*64 + 63];
+#include "config.h"
+
+extern const uint8_t ff_h264_cabac_tables[];
 #define H264_NORM_SHIFT_OFFSET 0
 #define H264_LPS_RANGE_OFFSET 512
 #define H264_MLPS_STATE_OFFSET 1024
 #define H264_LAST_COEFF_FLAG_OFFSET_8x8_OFFSET 1280
+
+#if ARCH_X86_64 && HAVE_INLINE_ASM
+#define H264_LPS_SHIFT_OFFSET 1344
+#endif
 
 #define CABAC_BITS 16
 #define CABAC_MASK ((1<<CABAC_BITS)-1)

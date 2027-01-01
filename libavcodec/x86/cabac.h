@@ -77,9 +77,11 @@
         "mov    "range"     , "tmp"                                     \n\t"\
         "and    $0xC0       , "range"                                   \n\t"\
         "add    $1          , "t1"                                      \n\t"\
+        /* Fetch the normalization shift without waiting for RangeLPS. */    \
+        "movzbl "AV_STRINGIFY(H264_LPS_SHIFT_OFFSET)"(%%rcx, "rangeq", 2), "t2"\n\t"\
         "movzbl "lps_off"(%%rcx, "rangeq", 2), "range"                  \n\t"\
         "sub    "range"     , "tmp"                                     \n\t"\
-        "movzbl "norm_off"("tables", "rangeq"), %%ecx                   \n\t"\
+        "mov    "t2"        , %%ecx                                     \n\t"\
         "mov    "tmp"       , "t2"                                      \n\t"\
         "shr    $8          , "t2"                                      \n\t"\
         "xor    $1          , "t2"                                      \n\t"\
